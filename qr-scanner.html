@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Live QR Scanner — ACV Technologies</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/jsqr@1.4.0/dist/jsQR.js';document.head.appendChild(s);"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0b1120;
+      color: #f8fafc;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px;
+    }
+    .hdr {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand { font-size: 1rem; font-weight: 800; color: #e0e7ff; }
+    .sub { font-size: 0.74rem; color: #94a3b8; }
+    .cam-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 520px;
+      aspect-ratio: 3 / 4;
+      max-height: 68vh;
+      background: #020617;
+      border-radius: 18px;
+      overflow: hidden;
+      border: 2px solid rgba(99, 102, 241, 0.55);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .reticle {
+      position: absolute;
+      width: 68%;
+      aspect-ratio: 1 / 1;
+      border: 3px solid #38bdf8;
+      border-radius: 18px;
+      box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.45);
+      pointer-events: none;
+    }
+    .status {
+      width: 100%;
+      max-width: 520px;
+      text-align: center;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: #e2e8f0;
+      margin-top: 10px;
+    }
+    .controls {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .btn {
+      flex: 1;
+      min-width: 110px;
+      border: none;
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-primary { background: #4f46e5; color: #fff; }
+    .btn-secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #475569; }
+    .btn-danger { background: #be123c; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <div class="brand">📷 Live QR Scanner</div>
+      <div class="sub">ACV Technologies — Call ID / Customer ID / Serial</div>
+    </div>
+    <button type="button" id="btnBack" class="btn btn-secondary" style="flex:0;min-width:auto;padding:8px 14px;">✕ Close</button>
+  </div>
+
+  <div class="cam-wrap">
+    <video id="camVideo" playsinline muted autoplay></video>
+    <div class="reticle"></div>
+  </div>
+
+  <div id="statusBox" class="status">Starting rear camera...</div>
+
+  <div class="controls">
+    <button type="button" id="btnSwitchCam" class="btn btn-secondary">🔄 Switch Camera</button>
+    <button type="button" id="btnTorch" class="btn btn-primary" style="display:none;">🔦 Flash</button>
+  </div>
+
+  <script>
+    (function() {
+      var params = new URLSearchParams(window.location.search);
+      var returnUrl = params.get('returnUrl') || '';
+      var video = document.getElementById('camVideo');
+      var statusBox = document.getElementById('statusBox');
+      var btnTorch = document.getElementById('btnTorch');
+      var canvas = document.createElement('canvas');
+      var stream = null;
+      var rafId = null;
+      var useEnv = true;
+      var torchOn = false;
+      var done = false;
+
+      function stopCam() {
+        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        if (stream) {
+          stream.getTracks().forEach(function(t) { t.stop(); });
+          stream = null;
+        }
+      }
+
+      function sendResultAndReturn(val) {
+        if (done) return;
+        done = true;
+        stopCam();
+        try { if (navigator.vibrate) navigator.vibrate(90); } catch (e) {}
+        statusBox.textContent = '✅ Scanned: ' + val + ' — returning to app...';
+
+        var sentToOpener = false;
+        if (window.opener && !window.opener.closed) {
+          try {
+            window.opener.postMessage({ type: 'SFA_QR_SCAN', value: val }, '*');
+            sentToOpener = true;
+          } catch (eOp) {}
+        }
+        if (sentToOpener) {
+          setTimeout(function() { window.close(); }, 180);
+          return;
+        }
+        if (returnUrl) {
+          var sep = returnUrl.indexOf('?') === -1 ? '?' : '&';
+          window.location.href = returnUrl + sep + 'qrScan=' + encodeURIComponent(val);
+        } else {
+          statusBox.textContent = '✅ Scanned: ' + val + ' (No returnUrl provided)';
+        }
+      }
+
+      function scanLoop() {
+        if (done || !stream) return;
+        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+          if (typeof window.BarcodeDetector === 'function') {
+            try {
+              new window.BarcodeDetector({ formats: ['qr_code'] }).detect(video).then(function(codes) {
+                if (codes && codes.length && codes[0].rawValue) sendResultAndReturn(codes[0].rawValue);
+              }).catch(function() {});
+            } catch (eBd) {}
+          }
+          if (!done && typeof window.jsQR === 'function') {
+            var w = video.videoWidth;
+            var h = video.videoHeight;
+            var maxD = 800;
+            if (w > maxD || h > maxD) {
+              var sc = Math.min(maxD / w, maxD / h);
+              w = Math.round(w * sc);
+              h = Math.round(h * sc);
+            }
+            canvas.width = w;
+            canvas.height = h;
+            var ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(video, 0, 0, w, h);
+            var img = ctx.getImageData(0, 0, w, h);
+            var code = window.jsQR(img.data, w, h, { inversionAttempts: 'dontInvert' });
+            if (code && code.data) {
+              sendResultAndReturn(code.data);
+              return;
+            }
+          }
+        }
+        rafId = setTimeout(function() { requestAnimationFrame(scanLoop); }, 180);
+      }
+
+      function startCam() {
+        stopCam();
+        torchOn = false;
+        btnTorch.style.display = 'none';
+        statusBox.textContent = 'Requesting camera permission...';
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          statusBox.textContent = '❌ Camera API not supported in this browser. Open in Chrome/Safari over HTTPS.';
+          return;
+        }
+        var constraints = { video: { facingMode: { ideal: useEnv ? 'environment' : 'user' } } };
+        navigator.mediaDevices.getUserMedia(constraints)
+          .catch(function() { return navigator.mediaDevices.getUserMedia({ video: true }); })
+          .then(function(s) {
+            stream = s;
+            video.srcObject = s;
+            video.play().catch(function() {});
+            statusBox.textContent = 'Point camera inside the blue frame at a QR code...';
+            var track = s.getVideoTracks && s.getVideoTracks()[0];
+            if (track && typeof track.getCapabilities === 'function') {
+              var caps = track.getCapabilities();
+              if (caps && caps.torch) btnTorch.style.display = '';
+            }
+            scanLoop();
+          })
+          .catch(function(err) {
+            statusBox.textContent = '❌ Camera permission denied: ' + ((err && err.message) || 'Allow camera access in browser settings.');
+          });
+      }
+
+      document.getElementById('btnSwitchCam').addEventListener('click', function() {
+        useEnv = !useEnv;
+        startCam();
+      });
+      btnTorch.addEventListener('click', function() {
+        if (!stream) return;
+        var track = stream.getVideoTracks()[0];
+        if (!track || typeof track.applyConstraints !== 'function') return;
+        torchOn = !torchOn;
+        track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(function() {});
+      });
+      document.getElementById('btnBack').addEventListener('click', function() {
+        stopCam();
+        if (window.opener && !window.opener.closed) window.close();
+        else if (returnUrl) window.location.href = returnUrl;
+        else history.back();
+      });
+
+      startCam();
+    })();
+  </script>
+</body>
+</html>
